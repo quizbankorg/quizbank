@@ -1383,6 +1383,19 @@ class EnhancedQuizLoader {
     this.logger.info(`Canvas submissions saved to knowledge bank (${domQuestions.length} with question text)`)
   }
 
+  /**
+   * Store the Canvas quiz title so the reviewer and exports can show it.
+   * Runs in the background; the database keeps a real title over placeholders.
+   */
+  saveCanvasQuizTitle(courseId, quizId, quiz) {
+    const title = typeof quiz?.title === 'string' ? quiz.title.replace(/\s+/g, ' ').trim() : ''
+    if (!title) return
+
+    this.dbManager.saveQuiz(quizId, courseId, title, quiz.assignment_id || null)
+      .then(() => this.logger.info(`Saved quiz title: "${title}"`))
+      .catch(error => this.logger.error('Failed to save quiz title:', error))
+  }
+
   // ==================== ORIGINAL API FUNCTIONS ====================
 
   async getQuizSubmissions(courseId, quizId, baseUrl) {
@@ -1415,6 +1428,7 @@ class EnhancedQuizLoader {
       this.logger.info(`- Assignment ID: ${quiz.assignment_id || 'None (practice quiz)'}`)
       this.logger.info(`- Total submissions found: ${submissions?.length || 0}`)
 
+      this.saveCanvasQuizTitle(courseId, quizId, quiz)
     } catch (error) {
       this.logger.error('❌ Failed to parse Canvas API response:', error)
       this.logger.error('Raw quiz response:', rawQuiz.substring(0, 200) + '...')
