@@ -316,9 +316,6 @@ class EnhancedQuizLoader {
 
         // Update body class
         document.body.classList.toggle('quizbank-stealth', this.stealthMode)
-
-        // Sync with compiler
-        this.questionCompiler.setStealthMode(this.stealthMode)
       } catch (e) {
         this.logger.warn('Failed to load stealth mode preference')
       }
@@ -343,7 +340,6 @@ class EnhancedQuizLoader {
   setStealthMode(enabled) {
     this.stealthMode = enabled
     document.body.classList.toggle('quizbank-stealth', enabled)
-    this.questionCompiler.setStealthMode(enabled)
     this.logger.info(`Stealth mode updated: ${enabled ? 'ON' : 'OFF'}`)
   }
 
@@ -364,28 +360,9 @@ class EnhancedQuizLoader {
     const currentQuestions = this.getCurrentQuizQuestions()
     this.logger.info('Extracted current quiz questions:', currentQuestions)
 
-    // Process and save Canvas data to knowledge bank with real question text (skip if stealth)
-    if (canvasSubmissions.length > 0 && !this.stealthMode) {
-      const quizData = {
-        course_name: document.title || `Course ${courseId}`,
-        quiz_name: `Quiz ${quizId}`,
-        assignment_id: null,
-        base_url: baseUrl
-      }
-
-      await this.dbManager.processCanvasSubmissionsWithQuestionData(
-        courseId,
-        quizId,
-        canvasSubmissions,
-        quizData,
-        currentQuestions
-      )
-      this.logger.info(
-        'Canvas submissions saved to knowledge bank with real question text'
-      )
-    } else if (this.stealthMode) {
-      this.logger.info('🤫 Stealth Mode is ON - skipping Knowledge Bank updates')
-    }
+    // Save Canvas history with the visible question text (stealth mode too:
+    // stealth only hides what is drawn on the page).
+    await this.saveCanvasSubmissionsToBank(courseId, quizId, baseUrl, canvasSubmissions, currentQuestions)
 
     // Build enhanced answers combining Canvas + Knowledge Bank
     this.logger.info('Building enhanced answers...')
@@ -1380,6 +1357,30 @@ class EnhancedQuizLoader {
     return match ? parseInt(match[1]) : null
   }
 
+  /**
+   * Save the student's Canvas submission history to the knowledge bank.
+   * domQuestions carries the visible question text when on the taking page.
+   */
+  async saveCanvasSubmissionsToBank(courseId, quizId, baseUrl, canvasSubmissions, domQuestions) {
+    if (!canvasSubmissions?.length) return
+
+    const quizData = {
+      course_name: document.title || `Course ${courseId}`,
+      quiz_name: `Quiz ${quizId}`,
+      assignment_id: null,
+      base_url: baseUrl
+    }
+
+    await this.dbManager.processCanvasSubmissionsWithQuestionData(
+      courseId,
+      quizId,
+      canvasSubmissions,
+      quizData,
+      domQuestions
+    )
+    this.logger.info(`Canvas submissions saved to knowledge bank (${domQuestions.length} with question text)`)
+  }
+
   // ==================== ORIGINAL API FUNCTIONS ====================
 
   async getQuizSubmissions(courseId, quizId, baseUrl) {
@@ -1528,12 +1529,6 @@ class EnhancedQuizLoader {
     try {
       await this.init()
 
-      // Skip preview panel in stealth mode
-      if (this.stealthMode) {
-        this.logger.info('Stealth mode is ON - skipping preview panel')
-        return
-      }
-
       this.logger.info('Showing preview panel for quiz:', quizId)
 
       // Validate inputs
@@ -1558,26 +1553,14 @@ class EnhancedQuizLoader {
         // Continue with empty Canvas data - preview panel will still show knowledge bank data
       }
 
-      // Populate knowledge bank with Canvas submissions (optimized batch processing)
-      if (canvasSubmissions && canvasSubmissions.length > 0) {
-        this.logger.info('Populating knowledge bank from quiz description page...')
-        const quizData = {
-          course_name: document.title || `Course ${courseId}`,
-          quiz_name: `Quiz ${quizId}`,
-          assignment_id: null,
-          base_url: baseUrl
-        }
+      // The description page has no question text, so answers are saved under
+      // canvas_<id> placeholders and linked to their text by the backend later.
+      await this.saveCanvasSubmissionsToBank(courseId, quizId, baseUrl, canvasSubmissions, [])
 
-        // Note: We don't have DOM questions on description page, so pass empty array
-        // The batch processing will use fallback question text from Canvas API
-        await this.dbManager.processCanvasSubmissionsWithQuestionData(
-          courseId,
-          quizId,
-          canvasSubmissions,
-          quizData,
-          [] // Empty DOM questions array - will use Canvas fallback text
-        )
-        this.logger.info('Knowledge bank populated from description page')
+      // Stealth mode still saves answers; it only hides the panel.
+      if (this.stealthMode) {
+        this.logger.info('Stealth mode is ON - skipping preview panel')
+        return
       }
 
       // Get Knowledge Bank data for the course
