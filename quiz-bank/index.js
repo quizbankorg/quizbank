@@ -412,7 +412,8 @@ class EnhancedQuizLoader {
                 analysis.bestAnswer.confidence_score
               ),
               points: analysis.bestAnswer.confidence_score,
-              dynamicFields: analysis.bestAnswer.answer_fields || {}
+              dynamicFields: analysis.bestAnswer.answer_fields || {},
+              optionTexts: analysis.bestAnswer.option_texts || []
             },
             latestAnswer: {
               text: analysis.bestAnswer.answer_text,
@@ -420,7 +421,8 @@ class EnhancedQuizLoader {
                 analysis.bestAnswer.confidence_score
               ),
               points: analysis.bestAnswer.confidence_score,
-              dynamicFields: analysis.bestAnswer.answer_fields || {}
+              dynamicFields: analysis.bestAnswer.answer_fields || {},
+              optionTexts: analysis.bestAnswer.option_texts || []
             },
             attempts: [],
             wrongAnswers: analysis.wrongAnswers || [],
@@ -2226,6 +2228,39 @@ class EnhancedDisplayer {
     this.selectionGeneration = autoSelectionGeneration
   }
 
+  /**
+   * Option labels whose text matches targetText: exact match first, then
+   * (unless exactOnly) a contains-match. Radio questions return at most one.
+   */
+  findLabelsByText(questionId, targetText, { exactOnly = false } = {}) {
+    if (!targetText) return []
+    const labels = document.querySelectorAll(`#question_${questionId} .answer_label`)
+    const radioQuestion = document.querySelector(`#question_${questionId} input[type="radio"]`) !== null
+    const normalize = text => String(text).toLowerCase().replace(/\s+/g, ' ').trim()
+    const labelTexts = Array.from(labels).map(label => ({ label, text: normalize(label.textContent) }))
+    const normalizedTarget = normalize(targetText)
+
+    const exact = labelTexts.filter(item => item.text === normalizedTarget)
+    if (exact.length > 0 || exactOnly) {
+      return radioQuestion ? exact.slice(0, 1).map(item => item.label) : exact.map(item => item.label)
+    }
+
+    const matches = labelTexts
+      .filter(item => item.text.includes(normalizedTarget) || normalizedTarget.includes(item.text))
+      .map(item => item.label)
+    return radioQuestion ? matches.slice(0, 1) : matches
+  }
+
+  /**
+   * Inputs for a saved answer when its option ids are not on this page (the
+   * question was re-added with new ids): match the saved option texts exactly.
+   */
+  findChoiceInputsByOptionTexts(questionId, optionTexts) {
+    if (!optionTexts?.length) return []
+    const labels = optionTexts.flatMap(text => this.findLabelsByText(questionId, text, { exactOnly: true }))
+    return Array.from(new Set(labels.map(label => this.resolveChoiceInput(label)).filter(Boolean)))
+  }
+
   resolveChoiceInput(element) {
     return element?.matches?.('input[type="radio"], input[type="checkbox"]')
       ? element
@@ -2280,7 +2315,8 @@ class EnhancedDisplayer {
     // Use the original working approach: direct element ID lookup
     const answerId = `question_${questionId}_answer_${bestAnswer.text}`
     this.logger.info(`Looking for element with ID: ${answerId}`)
-    const el = document.getElementById(answerId)
+    const el = document.getElementById(answerId) ||
+      this.findChoiceInputsByOptionTexts(questionId, bestAnswer.optionTexts)[0]
 
     if (el) {
       this.logger.info(`✅ Found element for question ${questionId}`)
@@ -2346,7 +2382,6 @@ class EnhancedDisplayer {
     }
 
     const labels = document.querySelectorAll(`#question_${questionId} .answer_label`)
-    const radioQuestion = document.querySelector(`#question_${questionId} input[type="radio"]`) !== null
     const isTextInputQuestion = [
       QuestionTypes.FILL_IN_BLANK,
       QuestionTypes.FORMULA_QUESTION,
@@ -2359,21 +2394,7 @@ class EnhancedDisplayer {
       questionType !== 'default'
     ) return
 
-    const findMatchingLabels = (targetText) => {
-      const normalize = text => text.toLowerCase().replace(/\s+/g, ' ').trim()
-      const labelTexts = Array.from(labels).map(l => ({ label: l, text: normalize(l.textContent) }))
-      const normalizedTarget = normalize(targetText)
-
-      const exact = labelTexts.filter(item => item.text === normalizedTarget)
-      if (exact.length > 0) {
-        return radioQuestion ? [exact[0].label] : exact.map(item => item.label)
-      }
-
-      const matches = labelTexts
-        .filter(item => item.text.includes(normalizedTarget) || normalizedTarget.includes(item.text))
-        .map(item => item.label)
-      return radioQuestion ? matches.slice(0, 1) : matches
-    }
+    const findMatchingLabels = targetText => this.findLabelsByText(questionId, targetText)
 
     switch (questionType) {
       case QuestionTypes.MULTIPLE_CHOICE:
@@ -2590,6 +2611,11 @@ class EnhancedDisplayer {
       if (inputs.length > 0) return inputs
     }
 
+    // Same question re-added with new option ids: match the saved option texts.
+    const inputsByOptionText = this.findChoiceInputsByOptionTexts(questionId, bestAnswer.optionTexts)
+      .filter(input => input.type === 'checkbox')
+    if (inputsByOptionText.length > 0) return inputsByOptionText
+
     // Fallback: match by option label text (e.g. comma-separated text records)
     if (bestAnswer.text) {
       const answers = bestAnswer.text.split(',').map(a => a.trim()).filter(Boolean)
@@ -2775,6 +2801,8 @@ class EnhancedDisplayer {
   highlightAllWrongAnswers(question, questionId) {
     if (question.wrongAnswers) {
       for (const wrongAnswer of question.wrongAnswers) {
+        // Knowledge bank rows carry user_answer; Canvas attempts carry text.
+        const wrongAnswerText = wrongAnswer.answer_text || wrongAnswer.text || wrongAnswer.user_answer
         const questionElement = document.getElementById(`question_${questionId}`)
         const hasCheckboxChoices = questionElement?.querySelector('input[type="checkbox"]')
         const answerFields = wrongAnswer.dynamicFields || wrongAnswer.answer_fields
@@ -2783,7 +2811,8 @@ class EnhancedDisplayer {
           const wrongInputs = this.resolveMultipleAnswerInputs(
             {
               dynamicFields: answerFields,
-              text: wrongAnswer.answer_text || wrongAnswer.text
+              text: wrongAnswerText,
+              optionTexts: wrongAnswer.option_texts
             },
             questionId
           )
@@ -2796,9 +2825,9 @@ class EnhancedDisplayer {
         }
 
         // Keep ID-based behavior for non-checkbox question types.
-        const wrongAnswerId = `question_${questionId}_answer_${wrongAnswer.answer_text || wrongAnswer.text
-          }`
-        const wrongEl = document.getElementById(wrongAnswerId)
+        const wrongAnswerId = `question_${questionId}_answer_${wrongAnswerText}`
+        const wrongEl = document.getElementById(wrongAnswerId) ||
+          this.findChoiceInputsByOptionTexts(questionId, wrongAnswer.option_texts)[0]
 
         if (wrongEl) {
           this.highlightWrongAnswerWithBadge(wrongEl)

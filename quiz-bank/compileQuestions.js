@@ -38,30 +38,35 @@ class QuestionCompiler {
         return null
       }
 
-      // First, build a map of image URLs to data URLs
-      const images = questionContainer.querySelectorAll('img')
-      const urlToDataUrlMap = new Map()
+      // Fetch each image as a data URL (index-aligned with the clone's images)
+      const images = Array.from(questionContainer.querySelectorAll('img'))
+      const dataUrlsByIndex = new Map()
 
       if (images.length > 0) {
         this.logger.info(`🖼️ Processing ${images.length} image(s) in question ${questionId}`)
 
-        for (const img of images) {
+        for (const [index, img] of images.entries()) {
           const originalSrc = img.src
-          if (!originalSrc.startsWith('data:')) {
-            this.logger.info(`🔄 Fetching: ${originalSrc.substring(0, 60)}...`)
-            const dataUrl = await this.fetchImageAsDataURL(originalSrc)
-            if (dataUrl) {
-              urlToDataUrlMap.set(originalSrc, dataUrl)
-              this.logger.info(`✅ Fetched (${Math.round(dataUrl.length / 1024)}KB)`)
-            } else {
-              this.logger.warn(`⚠️ Failed to fetch image`)
-            }
+          if (originalSrc.startsWith('data:') || this.isExtensionResource(originalSrc)) continue
+          this.logger.info(`🔄 Fetching: ${originalSrc.substring(0, 60)}...`)
+          const dataUrl = await this.fetchImageAsDataURL(originalSrc)
+          if (dataUrl) {
+            dataUrlsByIndex.set(index, dataUrl)
+            this.logger.info(`✅ Fetched (${Math.round(dataUrl.length / 1024)}KB)`)
+          } else {
+            this.logger.warn(`⚠️ Failed to fetch image`)
           }
         }
       }
 
-      // Clone the element
+      // Clone the element and embed the fetched images. Setting src on the clone
+      // works for relative and absolute links alike (matching the serialized
+      // HTML string missed relative links and escaped characters).
       const clone = questionContainer.cloneNode(true)
+      const clonedImages = clone.querySelectorAll('img')
+      dataUrlsByIndex.forEach((dataUrl, index) => {
+        clonedImages[index]?.setAttribute('src', dataUrl)
+      })
 
       // Clean up unnecessary elements
       const inputs = clone.querySelectorAll('input[type="radio"], input[type="checkbox"]')
@@ -80,22 +85,7 @@ class QuestionCompiler {
       this.sanitizeElement(clone)
 
       // Get the HTML string
-      let questionHTML = clone.outerHTML
-
-      // Replace image URLs with data URLs in the HTML string
-      if (urlToDataUrlMap.size > 0) {
-        this.logger.info(`🔧 Replacing ${urlToDataUrlMap.size} image URL(s) with data URLs...`)
-
-        urlToDataUrlMap.forEach((dataUrl, originalUrl) => {
-          // Escape special regex characters in the URL
-          const escapedUrl = originalUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-          // Replace in src attributes
-          const regex = new RegExp(`src="${escapedUrl}"`, 'g')
-          questionHTML = questionHTML.replace(regex, `src="${dataUrl}"`)
-        })
-
-        this.logger.info(`✅ All image URLs replaced with embedded data URLs`)
-      }
+      const questionHTML = clone.outerHTML
 
       // Store the question
       await this.saveQuestion(quizId, courseId, questionId, questionHTML)
@@ -405,6 +395,15 @@ class QuestionCompiler {
     const dangerousTags = 'script, iframe, object, embed, link, meta, base, form'
     element.querySelectorAll(dangerousTags).forEach(node => node.remove())
 
+    // Drop images other browser extensions inject (they only load on that
+    // extension's machine), and a button left empty by removing its logo.
+    element.querySelectorAll('img').forEach(image => {
+      if (!this.isExtensionResource(image.getAttribute('src'))) return
+      const parent = image.parentElement
+      image.remove()
+      if (parent?.tagName === 'BUTTON' && !parent.textContent.trim() && !parent.children.length) parent.remove()
+    })
+
     // Strip event-handler attributes and javascript: URLs from every element.
     const walk = (node) => {
       if (node.attributes) {
@@ -425,6 +424,10 @@ class QuestionCompiler {
     walk(element)
 
     return element
+  }
+
+  isExtensionResource(url) {
+    return /^(chrome|moz|safari-web)-extension:/i.test(String(url || '').trim())
   }
 
   /**
