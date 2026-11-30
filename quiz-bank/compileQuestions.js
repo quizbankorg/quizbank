@@ -26,6 +26,13 @@ class QuestionCompiler {
   }
 
   /**
+   * Whether a question is shown read-only, as on Canvas's quiz results page.
+   */
+  isResultsView(questionContainer) {
+    return questionContainer.querySelector('input.question_input[disabled]') !== null
+  }
+
+  /**
    * Capture a single question's HTML from the DOM
    */
   async captureQuestion(questionId, quizId, courseId) {
@@ -35,6 +42,13 @@ class QuestionCompiler {
       const questionContainer = document.getElementById(`question_${questionId}`)
       if (!questionContainer) {
         this.logger.warn(`Question container not found for question ${questionId}`)
+        return null
+      }
+
+      // Canvas results pages show answers with disabled inputs. They duplicate
+      // what the quiz page already saved, in markup the reviewer cannot read.
+      if (this.isResultsView(questionContainer)) {
+        this.logger.info(`Skipping capture of question ${questionId}: results view`)
         return null
       }
 
